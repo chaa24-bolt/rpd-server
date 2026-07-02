@@ -1,3 +1,5 @@
+require('dotenv').config();
+
 const { pool } = require("../../config/db");
 const process = require("process");
 

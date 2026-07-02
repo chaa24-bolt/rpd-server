@@ -182,6 +182,125 @@ router.post(
 const findBooks = require("../modules/findBooks");
 router.post("/find-books", findBooks);
 
+const extractPublicationYear = (bookText) => {
+  if (!bookText || typeof bookText !== "string") return null;
+
+  const cleanText = bookText.replace(/<[^>]*>/g, " ");
+
+  const years = cleanText.match(/\b(19|20)\d{2}\b/g);
+
+  if (!years || years.length === 0) return null;
+
+  const numericYears = years
+    .map((year) => Number(year))
+    .filter((year) => year >= 1900 && year <= new Date().getFullYear());
+
+  if (numericYears.length === 0) return null;
+
+  return Math.max(...numericYears);
+};
+
+const checkBooksList = (books, discipline, type) => {
+  const currentYear = new Date().getFullYear();
+
+  if (!Array.isArray(books)) return [];
+
+  return books
+    .map((book) => {
+      const year = extractPublicationYear(book);
+
+      if (!year) return null;
+
+      const age = currentYear - year;
+
+      if (age <= 5) return null;
+
+      return {
+        discipline,
+        type,
+        book,
+        year,
+        age,
+        status: "Старше 5 лет",
+      };
+    })
+    .filter(Boolean);
+};
+
+router.post("/check-bibliography", TokenService.checkAccess, async (req, res) => {
+  try {
+    const { complectId } = req.body;
+
+    if (!complectId) {
+      return res.status(400).json({
+        message: "Не передан идентификатор комплекта",
+      });
+    }
+
+    const complectResult = await pool.query(
+      `
+        SELECT id
+        FROM rpd_complects
+        WHERE id::text = $1::text OR uuid::text = $1::text
+        LIMIT 1
+      `,
+      [String(complectId)]
+    );
+
+    const complect = complectResult.rows[0];
+
+    if (!complect) {
+      return res.status(404).json({
+        message: "Комплект РПД не найден",
+      });
+    }
+
+    const templatesResult = await pool.query(
+      `
+        SELECT
+          id,
+          disciplins_name,
+          textbook,
+          additional_textbook
+        FROM rpd_profile_templates
+        WHERE id_rpd_complect = $1
+        ORDER BY disciplins_name
+      `,
+      [complect.id]
+    );
+
+    const oldBooks = templatesResult.rows.flatMap((template) => {
+      const discipline = template.disciplins_name || "Без названия дисциплины";
+
+      const oldTextbooks = checkBooksList(
+        template.textbook,
+        discipline,
+        "Основная литература"
+      );
+
+      const oldAdditionalTextbooks = checkBooksList(
+        template.additional_textbook,
+        discipline,
+        "Дополнительная литература"
+      );
+
+      return [...oldTextbooks, ...oldAdditionalTextbooks];
+    });
+
+    return res.json({
+      checkedDisciplinesCount: templatesResult.rows.length,
+      oldBooksCount: oldBooks.length,
+      oldBooks,
+    });
+  } catch (error) {
+    console.error("Ошибка проверки библиографии:", error);
+
+    return res.status(500).json({
+      message: "Ошибка проверки библиографии",
+    });
+  }
+});
+
 const UsersController = require("../controllers/usersController");
 const usersController = new UsersController(pool);
 router.get("/get-users", usersController.findUsers.bind(usersController));
